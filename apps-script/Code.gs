@@ -413,6 +413,13 @@ function handle_(p) {
   const pf = sheet_('Profiles', ['User', 'Photo', 'Updated']), pl = pf.getLastRow();
   const photosAt = pl < 2 ? 0 : Math.max.apply(null, pf.getRange(2, 3, pl - 1, 1).getValues().map(r => ms_(r[0])));
   const qsh = quranSheet_(), ql = qsh.getLastRow();
+  // reviews that an older version counted automatically ("auto") now wait for Mom or Dad like new ones
+  if (ql >= 2) {
+    const sv = qsh.getRange(2, 6, ql - 1, 4).getValues();          // Points | Status | Decided by | Decided
+    let changed = false;
+    sv.forEach(r => { if (r[1] === 'refresher' && r[2] === 'auto') { r[0] = 0; r[1] = 'revpending'; r[2] = ''; r[3] = ''; changed = true; } });
+    if (changed) qsh.getRange(2, 6, ql - 1, 4).setValues(sv);
+  }
   const quran = ql < 2 ? [] : qsh.getRange(2, 1, ql - 1, 14).getValues()
     .filter(r => r[0] && (isParent || r[2] === user || KIDS.indexOf(r[2]) >= 0))
     .map(r => ({ id: String(r[0]), created: ms_(r[1]), child: String(r[2]), surah: Number(r[3]), ayahs: Number(r[4]), points: Number(r[5]) || 0,
