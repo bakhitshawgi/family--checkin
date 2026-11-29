@@ -12,7 +12,7 @@
  *   Audio    – voice requests, split into chunks: ID | Part | Mime | Data
  *   Profiles – User | Photo | Updated
  *   Quran    – ID | Created | Child | Surah | Ayahs | Points | Status | Decided by | Decided | Audio ID | Note | Mode | Helper | Link
- *              Status: pending / approved / review (practice more) / known / archived (undone) / refresher (+2 review) / helper (+7)
+ *              Status: pending / approved / review (practice more) / known / archived (undone) / revpending (review waiting) / refresher (+2 review) / helper (+7)
  *   Visits   – Time | User | Event | IP | City | Region | Country | Device | Browser | User agent  (children only; Dad sees it)
  */
 
@@ -230,12 +230,13 @@ function handle_(p) {
       const qs = quranSheet_(), qn = qs.getLastRow(), vals = qn < 2 ? [] : qs.getRange(2, 1, qn - 1, 7).getValues();
       if (!vals.some(r => r[2] === user && Number(r[3]) === n && (r[6] === 'approved' || r[6] === 'known'))) return bad('You can review a surah after Mom or Dad have counted it as memorized.');
       const wk = weekKey_(new Date());
-      const done = vals.filter(r => r[2] === user && Number(r[3]) === n && r[6] === 'refresher' && r[1] instanceof Date && weekKey_(r[1]) === wk).length;
+      const isRev = st => st === 'refresher' || st === 'revpending';    // waiting reviews count towards the limits too
+      const done = vals.filter(r => r[2] === user && Number(r[3]) === n && isRev(r[6]) && r[1] instanceof Date && weekKey_(r[1]) === wk).length;
       if (done >= REVIEWS_PER_WEEK) return bad('You already reviewed this surah ' + REVIEWS_PER_WEEK + ' times this week. Try another one!');
-      const weekAll = vals.filter(r => r[2] === user && r[6] === 'refresher' && r[1] instanceof Date && weekKey_(r[1]) === wk).length;
+      const weekAll = vals.filter(r => r[2] === user && isRev(r[6]) && r[1] instanceof Date && weekKey_(r[1]) === wk).length;
       if (weekAll >= REVIEW_WEEK_MAX) return bad('You reached this week\'s limit of ' + REVIEW_WEEK_MAX + ' reviews. Great job! More next week (from Sunday).');
       const id = 'r' + Date.now().toString(36), audioId = saveAudio_(audio);
-      qs.appendRow([id, new Date(), user, n, SURAHS[n], REVIEW_POINTS, 'refresher', 'auto', new Date(), audioId, '', 'review', '', '']);
+      qs.appendRow([id, new Date(), user, n, SURAHS[n], 0, 'revpending', '', '', audioId, '', 'review', '', '']);   // +2 once Mom or Dad approve
       return { ok: true, id: id, left: REVIEWS_PER_WEEK - done - 1 };
     });
   }
@@ -260,6 +261,12 @@ function handle_(p) {
         const row2 = findRow_(qs, 1, p.id); if (!row2) return { ok: true };
         if (r[9]) { qs.getRange(row2, 6, 1, 4).setValues([[0, 'archived', user, new Date()]]); return { ok: true }; }
         qs.deleteRow(row2); return { ok: true };
+      }
+      if (r[6] === 'revpending' || r[6] === 'refresher') {   // a review: approve (+2) or not this time (kept, no points)
+        const okv = p.status === 'approved';
+        qs.getRange(row, 6, 1, 4).setValues([[okv ? REVIEW_POINTS : 0, okv ? 'refresher' : 'archived', user, new Date()]]);
+        qs.getRange(row, 11).setValue(String(p.note || '').slice(0, 200));
+        return { ok: true };
       }
       const st = ['approved', 'review', 'known'].indexOf(p.status) >= 0 ? p.status : null; if (!st) return bad('Bad answer.');
       qs.getRange(row, 6, 1, 4).setValues([[st === 'approved' ? surahPoints_(Number(r[3])) : 0, st, user, new Date()]]);

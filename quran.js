@@ -19,8 +19,9 @@
   const MAIN = ["approved", "known", "pending", "review"];
   const REVIEW_PTS = 2, REVIEWS_PER_WEEK = 2, REVIEW_WEEK_MAX = 10, HELPER_PTS = 7;   // reviews: 2 per surah and 10 in total a week ($5)
   const weekKey = ms => { const p = parts(ms), d = new Date(Date.UTC(p[0], p[1] - 1, p[2])); d.setUTCDate(d.getUTCDate() - d.getUTCDay()); return d.toISOString().slice(0, 10); };
-  const reviewsWeekAll = child => list().filter(q => q.child === child && q.status === "refresher" && weekKey(q.created) === weekKey(Date.now())).length;
-  const reviewsThisWeek = (child, n) => list().filter(q => q.child === child && q.surah === n && q.status === "refresher" && weekKey(q.created) === weekKey(Date.now())).length;
+  const isRev = q => q.status === "refresher" || q.status === "revpending";
+  const reviewsWeekAll = child => list().filter(q => q.child === child && isRev(q) && weekKey(q.created) === weekKey(Date.now())).length;
+  const reviewsThisWeek = (child, n) => list().filter(q => q.child === child && q.surah === n && isRev(q) && weekKey(q.created) === weekKey(Date.now())).length;
   const memorized = (child, n) => { const r = recOfMain(child, n); return r && (r.status === "approved" || r.status === "known"); };
   function recOfMain(child, n) { const rs = list().filter(q => q.child === child && q.surah === n && MAIN.includes(q.status));
     return rs.find(q => q.status === "approved") || rs.find(q => q.status === "known") || rs.find(q => q.status === "pending") || rs.sort((a, b) => b.created - a.created)[0] || null; }
@@ -68,7 +69,7 @@
   /* points that count for a month (used by the month table / stats in index.html) */
   window.quranPoints = (child, mk) => list().filter(q => q.child === child && ["approved", "refresher", "helper"].includes(q.status) && (q.decided || q.created) && monthKey(parts(q.decided || q.created)) === mk)
     .reduce((a, q) => a + q.points, 0);
-  window.quranBadge = () => isParent() ? list().filter(q => q.status === "pending").length : 0;
+  window.quranBadge = () => isParent() ? list().filter(q => q.status === "pending" || q.status === "revpending").length : 0;
 
   async function apiPost(params) {
     let j;
@@ -237,8 +238,8 @@
     const st = el("div", "status"); st.id = "qstatus";
     box.append(el("p", "note qrule", "Memorize a surah and recite it to Mom or Dad. Up to 10 verses: 10 points ($" + (10 * RULES.dollarsPerPoint).toFixed(2) + "). 11–20 verses: 15 points ($" + (15 * RULES.dollarsPerPoint).toFixed(2) + ")."));
     if (parent) {
-      const pend = list().filter(q => q.status === "pending").sort((x, y) => x.created - y.created);
-      if (pend.length) { box.append(el("h3", "fh", "Waiting for you (" + pend.length + ")")); pend.forEach(q => box.append(pendingCard(q, st))); }
+      const pend = list().filter(q => q.status === "pending" || q.status === "revpending").sort((x, y) => x.created - y.created);
+      if (pend.length) { box.append(el("h3", "fh", "Waiting for you (" + pend.length + ")")); pend.forEach(q => box.append(q.status === "revpending" ? reviewCard(q, st) : pendingCard(q, st))); }
       const seg = el("div", "seg");
       KIDS.forEach(k => { const b = el("button", null, k.id); b.setAttribute("aria-pressed", String(qKid === k.id)); b.onclick = () => { qKid = k.id; window.renderQuran(true); }; seg.append(b); });
       box.append(seg);
@@ -251,10 +252,10 @@
       el("span", "note", "This month: +" + pts(mp) + " points from the Quran (" + money(mp * RULES.dollarsPerPoint) + ")"));
     box.append(head);
     if (!parent) { const rv = el("button", "primary qrevbtn", "🔁 Review a surah I memorized (+" + REVIEW_PTS + ")"); rv.onclick = () => openReviewPicker(child); box.append(rv); }
-    const extra = list().filter(q => q.child === child && (q.status === "helper" || (q.status === "refresher" && weekKey(q.created) === weekKey(Date.now())))).sort((a, b) => b.created - a.created);
+    const extra = list().filter(q => q.child === child && (q.status === "helper" || (isRev(q) && weekKey(q.created) === weekKey(Date.now())))).sort((a, b) => b.created - a.created);
     if (extra.length) {
       const ex = el("div", "qextra"); ex.append(el("b", null, "Reviews this week & helping"));
-      extra.slice(0, 12).forEach(q => { const xx = info(q.surah); ex.append(el("div", "note", (q.status === "helper" ? "🤝 Helped " + String(q.note || "").replace(/^Helped /, "") + " memorize " : "🔁 Reviewed ") + xx[1] + " · +" + q.points + " · " + fmtD(q.created))); });
+      extra.slice(0, 12).forEach(q => { const xx = info(q.surah); ex.append(el("div", "note", (q.status === "helper" ? "🤝 Helped " + String(q.note || "").replace(/^Helped /, "") + " memorize " : q.status === "revpending" ? "⏳ Review waiting: " : "🔁 Reviewed ") + xx[1] + (q.status === "revpending" ? " · +" + REVIEW_PTS + " when approved" : " · +" + q.points) + " · " + fmtD(q.created))); });
       box.append(ex);
     }
     box.append(st);
@@ -284,7 +285,7 @@
     if (recBlob && recFor === n) {
       const a = document.createElement("audio"); a.controls = true; a.src = URL.createObjectURL(recBlob); a.className = "aud";
       const del = el("button", "ghost", "Record again"); del.onclick = () => { recBlob = null; openSurah(child, n); };
-      const send = el("button", "primary", "Send review (+" + REVIEW_PTS + ")");
+      const send = el("button", "primary", "Send review to Mom and Dad");
       send.onclick = async () => {
         send.disabled = true; setMsg(st, "Sending…");
         try {
@@ -292,7 +293,7 @@
           if (audio.length > 2700000) throw new Error("The recording is too long. Record a shorter one.");
           const j = await apiPost({ ...auth(), action: "quran_review", surah: n, audio });
           recBlob = null; await load(); ov.remove(); window.renderQuran(true);
-          const s2 = $("qstatus"); if (s2) setMsg(s2, "Great review of " + x[1] + "! +" + REVIEW_PTS + " points 🌟" + (j.left ? " (" + j.left + " more this week)" : ""));
+          const s2 = $("qstatus"); if (s2) setMsg(s2, "Great review of " + x[1] + "! Sent to Mom and Dad – +" + REVIEW_PTS + " when they approve 🌟" + (j.left ? " (" + j.left + " more this week)" : ""));
         } catch (e) { send.disabled = false; setMsg(st, oldScript(e) ? "Reviews need the updated Google script." : e.message, true); }
       };
       row.append(a, del); box.append(row, send);
@@ -313,6 +314,22 @@
       t.append(el("span", "qar", x[2]), el("span", "qen", x[1]), el("span", "qst", used >= REVIEWS_PER_WEEK ? "✅ done this week" : used + "/" + REVIEWS_PER_WEEK + " this week"));
       t.onclick = () => { ov.remove(); openSurah(child, x[0]); }; grid.append(t); });
     card.append(grid); ov.append(card); document.body.append(ov); ov.addEventListener("click", e => { if (e.target === ov) ov.remove(); });
+  }
+
+  // a review waiting for Mom or Dad: listen, then approve (+2) or "not this time"
+  function reviewButtons(q, st) {
+    const ok = el("button", "primary", "✅ Approve +" + REVIEW_PTS), no = el("button", "ghost", "✕ Not this time");
+    ok.onclick = () => act({ action: "quran_decide", id: q.id, status: "approved" }, () => Object.assign(q, { status: "refresher", points: REVIEW_PTS, decidedBy: session.user, decided: Date.now() }), ok, st);
+    no.onclick = () => act({ action: "quran_decide", id: q.id, status: "review" }, () => Object.assign(q, { status: "archived", points: 0, decidedBy: session.user, decided: Date.now() }), no, st);
+    const b = el("div", "right left"); b.append(ok, no); return b;
+  }
+  function reviewCard(q, st) {
+    const x = info(q.surah), c = el("div", "fcard qpend qrevpend"), top = el("div", "fhead"), tx = el("div", "fmain");
+    top.append(window.avatar ? window.avatar(q.child, "av sm") : el("span"));
+    tx.append(el("b", null, "🔁 " + q.child + " reviewed " + x[1] + " (" + x[2] + ")"), el("div", "note", "Review · +" + REVIEW_PTS + " if you approve · " + fmtD(q.created) + ", " + fmtT(q.created)));
+    top.append(tx); c.append(top);
+    if (q.audio) c.append(playRec(q, st));
+    c.append(reviewButtons(q, st)); return c;
   }
 
   function pendingCard(q, st) {
@@ -378,7 +395,8 @@
       const box = el("div", "qrecs"); box.append(el("b", "qrecsh", "🎧 " + (recs.length === 1 ? "Recording" : "Recordings (" + recs.length + ")")));
       recs.forEach(q => {
         const line = el("div", "qrec");
-        line.append(el("span", "note", fmtD(q.created) + ", " + fmtT(q.created) + " · " + { approved: "✨ approved", known: "✓ knew it", pending: "⏳ waiting", review: "🔁 practice more", archived: "↩ undone", refresher: "🔁 review +" + REVIEW_PTS }[q.status]), playRec(q, st));
+        line.append(el("span", "note", fmtD(q.created) + ", " + fmtT(q.created) + " · " + { approved: "✨ approved", known: "✓ knew it", pending: "⏳ waiting", review: "🔁 practice more", archived: "↩ undone / not counted", refresher: "🔁 review +" + REVIEW_PTS, revpending: "⏳ review waiting (+" + REVIEW_PTS + ")" }[q.status]), playRec(q, st));
+        if (parent && q.status === "revpending") line.append(reviewButtons(q, st));
         if (parent && q.status === "refresher") { const rm = el("button", "ghost xs", "✕ Remove the +" + REVIEW_PTS);
           rm.onclick = () => { if (confirm("Remove the review points? The recording is kept.")) act({ action: "quran_delete", id: q.id }, () => Object.assign(q, { status: "archived", points: 0 }), rm, st); }; line.append(rm); }
         box.append(line);
@@ -509,6 +527,7 @@
   .qhelp{font-size:13px;font-weight:600;color:var(--accent)}
   .qhelprow{display:flex;flex-direction:column;gap:6px}.qsmall{font-size:12px}
   .qmark{display:flex;flex-direction:row;align-items:center;gap:6px;font-size:14px;color:var(--fg);font-weight:600}.qmark input{width:auto}
+  .fcard.qrevpend{border-color:var(--gold)}
   .qrecs{display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:12px;background:var(--wait-bg)}
   .qrecsh{font-size:14px}.qrec{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
   .memob{min-height:40px}
