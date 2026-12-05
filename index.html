@@ -167,6 +167,7 @@ select{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--
     <h1 id="title">Prayers</h1>
     <p class="sub" id="datestr"></p>
     <p class="sub" id="nextline"></p>
+    <div class="weather" id="weather" hidden aria-live="polite"></div>
     <div class="wisdom" id="wisdom" aria-live="polite"></div>
   </header>
 
@@ -791,6 +792,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { re
 <script src="location.js?v=20261112a"></script>
 <script src="wisdom.js?v=20261125a"></script>
 <script src="countdown.js?v=20261115b"></script>
+<script src="weather.js?v=20261205b"></script>
 <script src="quran.js?v=20261129a"></script>
 </body>
 </html>

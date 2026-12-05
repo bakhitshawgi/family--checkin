@@ -26,7 +26,7 @@
     window.LOC_SET({ name: loc.name, lat: loc.lat, lng: loc.lng, mode });
   }
   window.LOC_SET = function (loc) {
-    LOC = loc; store.set("loc", loc); render();
+    LOC = loc; store.set("loc", loc); render(); if (window.refreshWeather) window.refreshWeather();
   };
   function gps(quiet) {
     return new Promise(res => {
