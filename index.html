@@ -86,6 +86,13 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-o
 .primary:disabled{opacity:.5;cursor:default}
 .chip{font-size:13px;font-weight:600;padding:5px 10px;border-radius:999px;white-space:nowrap;border:1px solid var(--line);color:var(--muted)}
 .chip.ok{color:var(--done);border-color:var(--done)} .chip.late{color:var(--late);border-color:var(--late)}
+.chip.wait{color:#9a6700;border-color:#d4a72c;background:#fff8e1} .chip.no{color:#b42318;border-color:#e5484d}
+.claims{border:2px solid #d4a72c;background:#fffbea;border-radius:14px;padding:10px 12px;margin:0 0 12px}
+.claims>b{display:block;margin-bottom:6px;color:#7a5200}
+.claim{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #f0e0a8}
+.claim:first-of-type{border-top:0} .claim .cwho{flex:1 1 180px;min-width:0} .claim .cwho small{display:block;color:var(--muted)}
+.claim .yes{background:var(--done);color:#fff;border:0} .claim .nope{color:#b42318;border-color:#e5484d}
+@media (prefers-color-scheme: dark){.chip.wait{background:#3a2f0b;color:#f2cc60}.claims{background:#2a2410;border-color:#8a6d1a}.claims>b{color:#f2cc60}.claim{border-color:#4a3d14}}
 .right{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .status{font-size:15px;min-height:1.5em;font-weight:600;color:var(--done)} .status.err{color:var(--late)}
 input{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;width:100%;min-width:0}
@@ -439,7 +446,7 @@ async function load() {
     const j = await api({ ...auth(), action: "list", since });
     entries = process(j.rows);
     window.notes = (j.notes || []).map(([day, child, prayer, text, by, at]) => ({ day, child, prayer, text, by, at }));
-    window.tasks = j.tasks; window.requests = j.requests; window.taskTypes = j.taskTypes; window.siblings = j.siblings || []; window.quran = j.quran;
+    window.tasks = j.tasks; window.requests = j.requests; window.taskTypes = j.taskTypes; window.siblings = j.siblings || []; window.quran = j.quran; window.claims = j.claims || [];
     if (window.syncPhotos) window.syncPhotos(j.photosAt);
     loaded = true; render();
   } catch (e) {
@@ -453,7 +460,12 @@ async function confirmPrayer(prayer, btn, kind, mname, maddr) {
   if (busy) return; busy = true; btn.disabled = true; say("Saving…");
   mname = atMosque(kind) ? String(mname || "").trim() : ""; maddr = mname ? String(maddr || "") : ""; rememberMosque(mname, maddr);
   try {
-    const j = await api({ ...auth(), action: "add", prayer, kind: kind || "", mosqueName: mname, mosqueAddr: maddr, ...here() });
+    const w0 = windowFor(prayer, parts(Date.now()));
+    const j = await api({ ...auth(), action: "add", prayer, kind: kind || "", mosqueName: mname, mosqueAddr: maddr, start: w0.start, ...here() });
+    if (j.pending) {                                  // a child: waits until Mom or Dad confirms
+      window.claims = [...(window.claims || []).filter(c => !(c.child === session.user && c.prayer === prayer)), { id: j.id, at: j.at, child: session.user, prayer, kind: kind || "", mosqueName: mname, mosqueAddr: maddr, status: "pending" }];
+      say("Sent to Mom and Dad ⏳ – your points come when they confirm."); busy = false; render(); return;
+    }
     entries = process([...entries.map(rowOf), [j.at, session.user, prayer, session.user, LOC.lat, LOC.lng, LOC.name, kind || "", mname, maddr]]);
     const e = entries.find(x => x.at === j.at), nm = pname(e) + where(e);
     say(e.key === "ontime" ? "Well done! " + nm + " on time: +" + pts(e.points) + (e.points === 1 ? " point" : " points") :
@@ -472,6 +484,36 @@ async function undo(e, btn) {
     say("Removed " + e.child + " – " + e.prayer + "."); render();
   } catch (err) { btn.disabled = false; say(err.message, true); }
 }
+const claimFor = (kid, prayer, day) => (window.claims || []).filter(c => c.child === kid && c.prayer === prayer && dayKey(parts(c.at)) === day).sort((a, b) => b.at - a.at)[0];
+const claimText = c => (c.kind === "Jumuah" ? "Jumu'ah" : c.prayer) + (c.kind === "Mosque" || c.kind === "Jumuah" ? (c.mosqueName ? " at " + c.mosqueName : c.kind === "Mosque" ? " at the mosque" : "") : "") + " · " + fmtT(c.at) + " (" + classify(c.at, c.prayer).label.toLowerCase() + ")";
+async function decideClaim(c, yes, btn) {
+  btn.disabled = true; say(yes ? "Confirming…" : "Saving…");
+  try {
+    await api({ ...auth(), action: "claim_decide", id: c.id, yes: yes ? "1" : "0" });
+    c.status = yes ? "confirmed" : "declined"; c.by = session.user;
+    window.claims = (window.claims || []).filter(x => x !== c);
+    if (yes) entries = process([...entries.map(rowOf), [c.at, c.child, c.prayer, session.user, c.lat === "" || c.lat == null ? LOC.lat : c.lat, c.lat === "" || c.lat == null ? LOC.lng : c.lng, c.place || LOC.name, c.kind, c.mosqueName, c.mosqueAddr]]);
+    say(yes ? "Confirmed: " + c.child + " – " + c.prayer + "." : "Marked as not prayed: " + c.child + " – " + c.prayer + ".");
+    render();
+  } catch (err) { btn.disabled = false; say(err.message, true); if (/answered|took this back/.test(err.message)) load(); }
+}
+async function cancelClaim(c, btn) {
+  btn.disabled = true;
+  try { await api({ ...auth(), action: "undo", prayer: c.prayer }); window.claims = (window.claims || []).filter(x => x !== c); say("Taken back."); render(); }
+  catch (err) { btn.disabled = false; say(err.message, true); }
+}
+function claimsBox(list) {                            // Mom / Dad: every prayer waiting for an answer
+  const box = el("div", "claims"); box.append(el("b", null, "⏳ Waiting for you to confirm (" + list.length + ")"));
+  list.sort((a, b) => a.at - b.at).forEach(c => {
+    const r = el("div", "claim"), who = el("div", "cwho");
+    who.append(el("span", null, c.child + " says: prayed " + claimText(c)), el("small", null, fmtD(c.at)));
+    const y = el("button", "yes", "✓ Yes, prayed"), n = el("button", "ghost nope", "✗ No");
+    y.onclick = () => decideClaim(c, true, y); n.onclick = () => decideClaim(c, false, n);
+    r.append(av(c.child, "av sm"), who, y, n); box.append(r);
+  });
+  return box;
+}
+window.claimsCount = () => (window.claims || []).filter(c => c.status === "pending").length;
 function say(msg, err) { $("status").className = "status" + (err ? " err" : ""); $("status").textContent = msg; }
 
 /* ===== Parents: mark a prayer for a child (with the real time) ===== */
@@ -600,7 +642,7 @@ function render() {
   const nav = $("ptabs"); nav.hidden = false; nav.replaceChildren();
   TABS.forEach(([id, label]) => {
     const b = el("button", null, label); b.dataset.tab = id; b.setAttribute("aria-pressed", String(id === tab));
-    const n = !loaded ? 0 : id === "quran" ? (window.quranBadge ? window.quranBadge() : 0) : window.famBadge ? window.famBadge(id) : 0; if (n) b.append(el("span", "badge", String(n)));
+    const n = !loaded ? 0 : id === "today" ? (admin ? window.claimsCount() : 0) : id === "quran" ? (window.quranBadge ? window.quranBadge() : 0) : window.famBadge ? window.famBadge(id) : 0; if (n) b.append(el("span", "badge", String(n)));
     b.onclick = () => { store.set("ptab", id); render(); window.scrollTo(0, 0); }; nav.append(b);
   });
   if (tab !== "today") {
@@ -647,7 +689,7 @@ function render() {
       (parent ? pc : kb).append(b);
     });
   } else {
-    const tx = el("div"); tx.append(el("b", null, "Today: " + pts(todayPts(kid)) + (todayPts(kid) === 1 ? " point" : " points")), el("div", "note", "Tap Prayed right after you pray."));
+    const tx = el("div"); tx.append(el("b", null, "Today: " + pts(todayPts(kid)) + (todayPts(kid) === 1 ? " point" : " points")), el("div", "note", "Tap Prayed right after you pray – Mom or Dad will confirm it."));
     hello.append(photoAv(kid), tx);
     // brother / sister card: photo, name and how many prayers today – nothing else
     (window.siblings || []).forEach(sb => {
@@ -667,6 +709,7 @@ function render() {
   // today's prayers
   const box = $("prows"); box.replaceChildren();
   if (!loaded) box.append(el("p", "note", "Loading…"));
+  if (loaded && admin) { const pend = (window.claims || []).filter(c => c.status === "pending" && (!focus || c.child === kid)); if (pend.length) box.append(claimsBox(pend)); }
   if (loaded && viewOnly) { const t = el("div", "rowstitle"); t.append(el("b", null, kid + "'s prayers today")); box.append(t); }
   if (loaded && admin && !focus) {
     const t = el("div", "rowstitle"); t.append(el("b", null, (sel === session.user ? "Your" : sel + "'s") + " prayers today"), el("span", "note", "Tap a name to open their page"));
@@ -676,6 +719,7 @@ function render() {
     const w = windowFor(p, tp), row = el("div", "prow" + (admin ? " parent" : "")), left = el("div", "pleft"), tx = el("div"), right = el("div", "right");
     const fri = jumuahDay(p, tp);
     const done = entries.find(e => e.child === kid && e.day === today && e.prayer === p && (e.key === "ontime" || e.key === "late" || e.key === "verylate"));
+    const claim = !done && isKidId(kid) ? claimFor(kid, p, today) : null, waiting = claim && claim.status === "pending";
     if (fri || (done && done.mosque)) right.classList.add("wide");   // Friday / mosque: result on its own line
     tx.append(el("div", "pname", fri ? (done ? pname(done) : "Dhuhr / Jumu'ah") : p), el("div", "ptime", fmtT(w.start) + " – " + (p === "Isha" ? "midnight" : fmtT(w.end))));
     left.append(icon(done && (done.jumuah || done.mosque) ? "mosque" : p.toLowerCase(), "picon"), tx);
@@ -684,7 +728,12 @@ function render() {
     if (done) {
       row.classList.add(done.key === "ontime" ? "done" : "late");
       right.append(el("span", "chip " + (done.key === "ontime" ? "ok" : "late"), "✓ " + (done.mosque ? "🕌 " + (done.mosqueName ? done.mosqueName + " · " : "") : "") + (fri ? pname(done) + " " + (done.jumuah && done.mosqueName ? "· " + done.mosqueName + " · " : "") : "") + fmtT(done.at) + " · +" + pts(done.points) + (done.by !== done.child ? " · " + done.by : "")));
-      if (!viewOnly && (canRemove || (now - done.at < UNDO_MINUTES * 60000 && (!admin || done.by === session.user)))) { const u = el("button", "ghost", "Undo"); u.onclick = () => undo(done, u); right.append(u); }
+      if (!viewOnly && (canRemove || (admin && now - done.at < UNDO_MINUTES * 60000 && done.by === session.user))) { const u = el("button", "ghost", "Undo"); u.onclick = () => undo(done, u); right.append(u); }
+    } else if (waiting) {
+      right.classList.add("wide");
+      right.append(el("span", "chip wait", "⏳ " + (admin ? kid + " says prayed " : "Waiting for Mom or Dad · ") + fmtT(claim.at)));
+      if (admin && !otherParent) { const y = el("button", "yes primary", "✓ Confirm"), n = el("button", "ghost", "✗ No"); y.onclick = () => decideClaim(claim, true, y); n.onclick = () => decideClaim(claim, false, n); right.append(y, n); }
+      else if (!viewOnly && !admin) { const u = el("button", "ghost", "Take back"); u.onclick = () => cancelClaim(claim, u); right.append(u); }
     } else if (now < w.start) {
       right.append(el("span", "chip", "Opens " + fmtT(w.start)));
     } else if (otherParent || viewOnly) {
@@ -695,6 +744,7 @@ function render() {
       prayButtons(right, false, p, kind => openMark(p, kid, w, right, kind));
     } else {
       const late = now > w.end; if (late) row.classList.add("late");
+      if (claim && claim.status === "declined") extra.append(el("div", "pnote", "✗ " + (claim.by || "Mom or Dad") + " didn't confirm this one."));
       if (fri) {                                    // Friday: which one did you pray?
         friButtons(right, late, (kind, b) => kind === "Jumuah" ? askMosque(right, p, b, "Jumuah") : confirmPrayer(p, b, kind));
       } else {
@@ -794,7 +844,7 @@ setInterval(() => { render(); }, 30000);
 setInterval(() => { if (!document.hidden) load(); }, 120000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { render(); load(); if (window.reportVisit) window.reportVisit("open"); } });
 </script>
-<script src="parents.js?v=20261127a"></script>
+<script src="parents.js?v=20261208b"></script>
 <script src="family.js?v=20261208a"></script>
 <script src="activity.js?v=20261112b"></script>
 <script src="location.js?v=20261112a"></script>

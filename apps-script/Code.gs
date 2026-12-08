@@ -11,6 +11,8 @@
  *   Requests – ID | Created | Child | Text | Audio ID | Status | Decided by | Decided | Reply
  *   Audio    – voice requests, split into chunks: ID | Part | Mime | Data
  *   Profiles – User | Photo | Updated
+ *   Claims   – ID | Time | Child | Prayer | Type | Mosque name | Mosque address | Lat | Lng | Place | Status | Decided by | Decided
+ *              (a child's "I prayed" waits here until Mom or Dad confirms it; only then is it written to Log and counted)
  *   Errors   – Time | User | Where | Message | Device   (problems the page reports, e.g. a recording that failed)
  *   Quran    – ID | Created | Child | Surah | Ayahs | Points | Status | Decided by | Decided | Audio ID | Note | Mode | Helper | Link
  *              Status: pending / approved / review (practice more) / known / archived (undone) / revpending (review waiting) / refresher (+2 review) / helper (+7)
@@ -343,6 +345,43 @@ function handle_(p) {
     });
   }
 
+  /* ---------- children's prayers wait for Mom or Dad ---------- */
+  if (!isParent && (action === 'add' || action === 'undo')) {
+    if (PRAYERS.indexOf(p.prayer) < 0) return bad('Unknown prayer.');
+    return locked_(() => {
+      const cs = claimsSheet_(), n = cs.getLastRow(), vals = n < 2 ? [] : cs.getRange(2, 1, n - 1, 13).getValues();
+      const today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+      const mine = i => vals[i][2] === user && vals[i][3] === p.prayer && vals[i][10] === 'pending' && vals[i][1] instanceof Date && Utilities.formatDate(vals[i][1], TZ, 'yyyy-MM-dd') === today;
+      if (action === 'undo') {                       // the child takes back a claim that is still waiting
+        for (let i = vals.length - 1; i >= 0; i--) if (mine(i)) { cs.getRange(i + 2, 11, 1, 3).setValues([['cancelled', user, new Date()]]); return { ok: true, undone: vals[i][1].getTime() }; }
+        return bad('Nothing waiting to take back.');
+      }
+      for (let i = 0; i < vals.length; i++) if (mine(i)) return bad('Already sent – waiting for Mom or Dad.');
+      if (p.start && Date.now() - Number(p.start) > MARK_LIMIT_HOURS * 3600e3) return bad('More than 24 hours have passed since this prayer\'s time. It can no longer be marked.');
+      const at = Date.now(), lat = Number(p.lat), lng = Number(p.lng);
+      const okLoc = isFinite(lat) && isFinite(lng) && lat !== 0 && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+      const jumuah = p.kind === 'Jumuah' && p.prayer === 'Dhuhr' && Utilities.formatDate(new Date(at), TZ, 'EEE') === 'Fri';
+      const kind = jumuah ? 'Jumuah' : p.kind === 'Mosque' ? 'Mosque' : '';
+      const id = 'c' + at.toString(36);
+      cs.appendRow([id, new Date(at), user, p.prayer, kind, kind ? String(p.mosqueName || '').trim().slice(0, 60) : '', kind ? String(p.mosqueAddr || '').trim().slice(0, 150) : '',
+                    okLoc ? Math.round(lat * 100) / 100 : '', okLoc ? Math.round(lng * 100) / 100 : '', okLoc ? String(p.place || '').slice(0, 60) : '', 'pending', '', '']);
+      return { ok: true, pending: true, id: id, at: at };
+    });
+  }
+  if (action === 'claim_decide') {                   // Mom or Dad: yes, they prayed (counted at the time they said so) / no
+    if (!isParent) return bad('Only Mom and Dad can confirm prayers.');
+    return locked_(() => {
+      const cs = claimsSheet_(), row = findRow_(cs, 1, p.id);
+      if (!row) return bad('Not found.');
+      const r = cs.getRange(row, 1, 1, 13).getValues()[0];
+      if (r[10] !== 'pending') return bad(r[10] === 'cancelled' ? 'The child took this back.' : 'Already answered by ' + (r[11] || 'someone') + '.');
+      const yes = p.yes === true || p.yes === 'true' || p.yes === '1';
+      cs.getRange(row, 11, 1, 3).setValues([[yes ? 'confirmed' : 'declined', user, new Date()]]);
+      if (yes) logSheet_().appendRow([r[1], r[2], r[3], user, r[7], r[8], r[9], r[4], r[5], r[6]]);
+      return { ok: true, at: ms_(r[1]), status: yes ? 'confirmed' : 'declined' };
+    });
+  }
+
   /* ---------- prayers ---------- */
   const sh = logSheet_();
   if (action === 'add' || action === 'undo' || action === 'remove') {
@@ -435,7 +474,13 @@ function handle_(p) {
     .map(r => ({ id: String(r[0]), created: ms_(r[1]), child: String(r[2]), surah: Number(r[3]), ayahs: Number(r[4]), points: Number(r[5]) || 0,
                  status: String(r[6] || 'pending'), decidedBy: String(r[7] || ''), decided: ms_(r[8]), audio: isParent || r[2] === user ? String(r[9] || '') : '', note: isParent || r[2] === user ? String(r[10] || '') : '', mode: String(r[11] || ''),
                  helper: String(r[12] || ''), link: String(r[13] || '') }));
-  return { ok: true, user: user, admin: isAdmin, viewAll: isParent, rows: rows, notes: notes, tasks: tasks, requests: requests, siblings: siblings, quran: quran,
+  // prayers waiting for Mom or Dad (and answers from the last 2 days, so the child sees "not confirmed")
+  const cs = claimsSheet_(), cn = cs.getLastRow(), recent = Date.now() - 2 * 86400e3;
+  const claims = (cn < 2 ? [] : cs.getRange(2, 1, cn - 1, 13).getValues())
+    .filter(r => r[0] && r[1] instanceof Date && (isParent || r[2] === user) && (r[10] === 'pending' ? Date.now() - r[1].getTime() < 7 * 86400e3 : (r[10] === 'declined' && ms_(r[12]) >= recent)))
+    .map(r => ({ id: String(r[0]), at: r[1].getTime(), child: String(r[2]), prayer: String(r[3]), kind: String(r[4] || ''), mosqueName: String(r[5] || ''), mosqueAddr: String(r[6] || ''),
+                 lat: r[7] === '' ? '' : Number(r[7]), lng: r[8] === '' ? '' : Number(r[8]), place: String(r[9] || ''), status: String(r[10]), by: String(r[11] || ''), decided: ms_(r[12]) }));
+  return { ok: true, user: user, admin: isAdmin, viewAll: isParent, rows: rows, notes: notes, tasks: tasks, requests: requests, siblings: siblings, quran: quran, claims: claims,
            taskTypes: TASK_TYPES, photosAt: photosAt, now: Date.now() };
 }
 
@@ -460,6 +505,7 @@ function logSheet_() {
   if (sh.getRange(1, 10).getValue() === '') sh.getRange(1, 10).setValue('Mosque address');   // add the new headers once; old rows stay as they are (= Toronto)
   return sh;
 }
+function claimsSheet_() { return sheet_('Claims', ['ID', 'Time', 'Child', 'Prayer', 'Type', 'Mosque name', 'Mosque address', 'Lat', 'Lng', 'Place', 'Status', 'Decided by', 'Decided'], [1]); }
 function notesSheet_() { return sheet_('Notes', ['Date', 'Child', 'Prayer', 'Note', 'By', 'Updated'], [1]); }
 function findRow_(sh, col, value) {
   const n = sh.getLastRow(); if (n < 2) return 0;
