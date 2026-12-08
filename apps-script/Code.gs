@@ -11,6 +11,7 @@
  *   Requests – ID | Created | Child | Text | Audio ID | Status | Decided by | Decided | Reply
  *   Audio    – voice requests, split into chunks: ID | Part | Mime | Data
  *   Profiles – User | Photo | Updated
+ *   Errors   – Time | User | Where | Message | Device   (problems the page reports, e.g. a recording that failed)
  *   Quran    – ID | Created | Child | Surah | Ayahs | Points | Status | Decided by | Decided | Audio ID | Note | Mode | Helper | Link
  *              Status: pending / approved / review (practice more) / known / archived (undone) / revpending (review waiting) / refresher (+2 review) / helper (+7)
  *   Visits   – Time | User | Event | IP | City | Region | Country | Device | Browser | User agent  (children only; Dad sees it)
@@ -290,6 +291,15 @@ function handle_(p) {
 
   /* ---------- sign-in activity (only Dad can read it) ---------- */
   const VISIT_HEAD = ['Time', 'User', 'Event', 'IP', 'City', 'Region', 'Country', 'Device', 'Browser', 'User agent'];
+  if (action === 'clientlog') {                      // the page reports a problem (recording, upload, sending) so Dad can see what went wrong
+    const s = (v, n) => String(v || '').slice(0, n);
+    return locked_(() => {
+      const es = sheet_('Errors', ['Time', 'User', 'Where', 'Message', 'Device']);
+      if (es.getLastRow() > 2000) es.deleteRows(2, 500);              // keep it small
+      es.appendRow([new Date(), user, s(p.where, 60), s(p.message, 500), s(p.device, 300)]);
+      return { ok: true };
+    });
+  }
   if (action === 'visit') {                          // the page reports each sign-in / app open – children only
     if (KIDS.indexOf(user) < 0) return { ok: true, skipped: true };
     const s = v => String(v || '').slice(0, 120);

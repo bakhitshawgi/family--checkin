@@ -406,6 +406,14 @@ window.mapLink = mapLink;
 window.zonedAt = (p, hh, mi) => zonedMs(p[0], p[1], p[2], hh, mi);
 window.mosqueInput = mosqueInput; window.rememberMosque = rememberMosque;
 const here = () => ({ lat: LOC.lat, lng: LOC.lng, place: LOC.name });
+// report a problem to the sheet ("Errors" tab) – fire and forget, never shown to the child
+window.logIssue = function (where, message) {
+  try {
+    if (!session) return;
+    const body = JSON.stringify({ user: session.user, pass: session.pass, action: "clientlog", where, message: String(message || "").slice(0, 500), device: navigator.userAgent });
+    fetch(CONFIG.scriptUrl, { method: "POST", body, redirect: "follow" }).catch(() => {});
+  } catch (e) {}
+};
 
 /* ===== API ===== */
 let session = store.get("session");   // {user, pass, admin}
@@ -787,12 +795,12 @@ setInterval(() => { if (!document.hidden) load(); }, 120000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { render(); load(); if (window.reportVisit) window.reportVisit("open"); } });
 </script>
 <script src="parents.js?v=20261127a"></script>
-<script src="family.js?v=20261115c"></script>
+<script src="family.js?v=20261208a"></script>
 <script src="activity.js?v=20261112b"></script>
 <script src="location.js?v=20261112a"></script>
 <script src="wisdom.js?v=20261125a"></script>
 <script src="countdown.js?v=20261115b"></script>
 <script src="weather.js?v=20261205b"></script>
-<script src="quran.js?v=20261129a"></script>
+<script src="quran.js?v=20261208a"></script>
 </body>
 </html>

@@ -334,7 +334,7 @@
         const hadRec = !!recBlob;
         reqDraft = ""; recBlob = null; await load(); window.renderFamily("requests", true);
         const s2 = $("reqstatus"); if (s2) setMsg(s2, hadRec && !withVoice ? "Sent! (The voice part couldn't be saved – tell Mom or Dad.)" : "Sent! Mom and Dad will answer soon.");
-      } catch (e) { send.disabled = false; setMsg(st, oldScript(e) ? "Requests need the updated Google script." : e.message, true); }
+      } catch (e) { send.disabled = false; setMsg(st, oldScript(e) ? "Requests need the updated Google script." : e.message, true); window.logIssue && window.logIssue("request-send", (e.code || "") + " " + e.message); }
     };
     f.append(l, recRow, send, st);
     return f;

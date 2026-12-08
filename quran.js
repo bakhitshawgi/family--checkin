@@ -280,7 +280,7 @@
     const all = reviewsWeekAll(child);
     if (all >= REVIEW_WEEK_MAX) { box.append(el("p", "note", "🏆 You reached this week's limit of " + REVIEW_WEEK_MAX + " reviews ($" + (REVIEW_WEEK_MAX * REVIEW_PTS * RULES.dollarsPerPoint).toFixed(2) + "). More next week!")); return box; }
     const rb = el("button", "recb" + (rec && rec.state === "recording" && recFor === n ? " on" : ""), rec && rec.state === "recording" && recFor === n ? "■ Stop" : "🎤 Record now"); rb.id = "qrecbtn";
-    rb.onclick = () => rec && rec.state === "recording" ? rec.stop() : startRec(n, st);
+    rb.onclick = () => rec && rec.state === "recording" ? stopRec() : startRec(n, st);
     const row = el("div", "right left"); row.append(rb);
     if (recBlob && recFor === n) {
       const a = document.createElement("audio"); a.controls = true; a.src = URL.createObjectURL(recBlob); a.className = "aud";
@@ -294,7 +294,7 @@
           const j = await apiPost({ ...auth(), action: "quran_review", surah: n, audio });
           recBlob = null; await load(); ov.remove(); window.renderQuran(true);
           const s2 = $("qstatus"); if (s2) setMsg(s2, "Great review of " + x[1] + "! Sent to Mom and Dad – +" + REVIEW_PTS + " when they approve 🌟" + (j.left ? " (" + j.left + " more this week)" : ""));
-        } catch (e) { send.disabled = false; setMsg(st, oldScript(e) ? "Reviews need the updated Google script." : e.message, true); }
+        } catch (e) { send.disabled = false; setMsg(st, oldScript(e) ? "Reviews need the updated Google script." : e.message, true); window.logIssue && window.logIssue("quran-review-send", (e.code || "") + " " + e.message); }
       };
       row.append(a, del); box.append(row, send);
     } else box.append(row);
@@ -406,9 +406,9 @@
     const can = !r || r.status === "review";
     if (!parent && can) {                             // child: record, or "I recited to Dad / Mom"
       const rb = el("button", "recb" + (rec && rec.state === "recording" && recFor === n ? " on" : ""), rec && rec.state === "recording" && recFor === n ? "■ Stop" : "🎤 Record my recitation"); rb.id = "qrecbtn";
-      rb.onclick = () => rec && rec.state === "recording" ? rec.stop() : startRec(n, st);
+      rb.onclick = () => rec && rec.state === "recording" ? stopRec() : startRec(n, st);
       const row = el("div", "right left"); row.append(rb);
-      if (!(rec && rec.state === "recording")) row.append(uploadButton("📁 Upload a recording", blob => { recBlob = blob; recFor = n; openSurah(child, n); }, m => setMsg(st, m, true)));
+      if (!(rec && rec.state === "recording")) row.append(uploadButton("📁 Upload a recording", blob => { recBlob = blob; recFor = n; openSurah(child, n); }, m => { setMsg(st, m, true); window.logIssue && window.logIssue("quran-upload", m); }));
       if (recBlob && recFor === n) {
         const a = document.createElement("audio"); a.controls = true; a.src = URL.createObjectURL(recBlob); a.className = "aud";
         const del = el("button", "ghost", "Delete recording"); del.onclick = () => { recBlob = null; openSurah(child, n); };
@@ -436,7 +436,7 @@
           const hadRec = !!(recBlob && recFor === n);
           recBlob = null; await load(); ov.remove(); window.renderQuran(true);
           const s2 = $("qstatus"); if (s2) setMsg(s2, hadRec && !withVoice ? "Sent to Mom and Dad! 🌟 (The voice recording couldn't be saved, so recite it to them.)" : "Sent! Mom or Dad will listen soon. 🌟");
-        } catch (e) { send.disabled = false; setMsg(st, oldScript(e) ? "The Quran tab needs the updated Google script." : e.message, true); }
+        } catch (e) { send.disabled = false; setMsg(st, oldScript(e) ? "The Quran tab needs the updated Google script." : e.message, true); window.logIssue && window.logIssue("quran-send", (e.code || "") + " " + e.message); }
       };
       card.append(row, hrow, send);
     }
@@ -479,20 +479,25 @@
     ov.addEventListener("click", e => { if (e.target === ov) close.onclick(); });
   }
 
+  function stopRec() { try { if (rec.requestData) rec.requestData(); } catch (e) {} try { rec.stop(); } catch (e) {} }
   async function startRec(n, st) {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { setMsg(st, "This device can't record here. Use “I recited it to Mom or Dad”.", true); return; }
+    const log = m => window.logIssue && window.logIssue("quran-record", m);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { setMsg(st, "This device can't record here. Use “I recited it to Mom or Dad”.", true); log("no MediaRecorder / getUserMedia"); return; }
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-    catch (e) { setMsg(st, "The microphone is blocked. Allow it in the browser settings.", true); return; }
+    catch (e) { setMsg(st, "The microphone is blocked. Allow it in Settings → Safari → Microphone (or tap ‘aA’ → Website Settings → Microphone → Allow).", true); log("getUserMedia: " + (e && (e.name + " " + e.message))); return; }
     const mime = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find(m => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) || "";
     const opts = { audioBitsPerSecond: 32000 }; if (mime) opts.mimeType = mime;
-    try { rec = new MediaRecorder(stream, opts); } catch (e) { rec = new MediaRecorder(stream); }
+    try { rec = new MediaRecorder(stream, opts); } catch (e) { try { rec = new MediaRecorder(stream); } catch (e2) { setMsg(st, "Recording isn't working on this device. Use “I recited it to Mom or Dad”.", true); log("MediaRecorder: " + e2.message); stream.getTracks().forEach(t => t.stop()); return; } }
     const chunks = []; recFor = n; recBlob = null;
     rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onerror = e => log("recorder error: " + (e.error ? e.error.name + " " + e.error.message : "unknown"));
     rec.onstop = () => { stream.getTracks().forEach(t => t.stop()); clearInterval(recTimer);
       recBlob = chunks.length ? new Blob(chunks, { type: rec.mimeType || mime || "audio/mp4" }) : null;
-      openSurah(session.user, n); };
-    rec.start(1000); recStart = Date.now();
+      openSurah(session.user, n);
+      if (!recBlob) { const s2 = document.querySelector(".qsheet .status"); if (s2) setMsg(s2, "The recording came out empty. Please try again (speak after the timer starts).", true);
+        log("empty recording, mime=" + (rec.mimeType || mime) + ", " + Math.round((Date.now() - recStart) / 1000) + "s"); } };
+    rec.start(); recStart = Date.now();                // no timeslice: one piece at the end works best on iPhone Safari
     openSurah(session.user, n);
     recTimer = setInterval(() => {
       const s = Math.floor((Date.now() - recStart) / 1000), b = $("qrecbtn");
